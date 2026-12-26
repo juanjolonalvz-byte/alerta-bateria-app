@@ -25,7 +25,11 @@
             android:name=".BatteryService"
             android:enabled="true"
             android:exported="false"
-            android:foregroundServiceType="specialUse" />
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Monitoring battery level and charging state to alert the user at configured thresholds." />
+        </service>
 
     </application>
 </manifest>
