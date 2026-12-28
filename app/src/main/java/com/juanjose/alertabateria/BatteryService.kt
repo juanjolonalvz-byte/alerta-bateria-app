@@ -21,9 +21,10 @@ import java.util.Locale
 
 class BatteryService : Service(), TextToSpeech.OnInitListener {
 
-    private val CHANNEL_ID = "alerta_bateria_channel"
+    private val channelId = "alerta_bateria_channel"
     private var tts: TextToSpeech? = null
     private var ringtone: Ringtone? = null
+    private var receiverRegistered = false
     private var alertedLow = false
     private var alertedFull = false
 
@@ -33,35 +34,38 @@ class BatteryService : Service(), TextToSpeech.OnInitListener {
 
             val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
             val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
-            val pct = (level * 100) / scale
+            if (level < 0 || scale <= 0) return
+            val percentage = (level * 100) / scale
 
             val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+            val plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0)
             val isCharging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
-                    status == BatteryManager.BATTERY_STATUS_FULL
+                status == BatteryManager.BATTERY_STATUS_FULL ||
+                plugged != 0
 
-            // Alerta de batería baja (<= 20% y no está cargando)
-            if (pct <= 20 && !isCharging && !alertedLow) {
+            // Alerta de batería baja: 20 % o menos y sin cargador.
+            if (percentage <= 20 && !isCharging && !alertedLow) {
                 alertedLow = true
                 alertedFull = false
                 triggerAlert(
-                    "¡Batería al $pct%!",
-                    "Pon a cargar el celular ahora mismo.",
-                    "Atención, tu batería está al $pct por ciento. Pon a cargar el celular."
+                    "Batería baja al $percentage %",
+                    "Conecta el cargador para evitar que se apague.",
+                    "Atención, tu batería está al $percentage por ciento. Conecta el cargador."
                 )
-            } else if (pct > 25) {
+            } else if (percentage > 25) {
                 alertedLow = false
             }
 
-            // Alerta de carga completa (100% y conectado)
-            if (pct >= 100 && isCharging && !alertedFull) {
+            // Alerta de carga completa: 100 % y conectado al cargador.
+            if (percentage >= 100 && isCharging && !alertedFull) {
                 alertedFull = true
                 alertedLow = false
                 triggerAlert(
-                    "¡Carga completa (100%)!",
+                    "Carga completa al 100 %",
                     "Ya puedes desconectar el cargador.",
                     "Tu celular ya cargó al cien por ciento. Puedes desconectarlo."
                 )
-            } else if (pct < 95) {
+            } else if (percentage < 95) {
                 alertedFull = false
             }
         }
@@ -69,11 +73,19 @@ class BatteryService : Service(), TextToSpeech.OnInitListener {
 
     override fun onCreate() {
         super.onCreate()
+        getSharedPreferences("battery_alerts", MODE_PRIVATE)
+            .edit().putBoolean("service_active", true).apply()
+
         tts = TextToSpeech(this, this)
         createNotificationChannel()
-        val notification = buildNotification("Vigilando batería (20% y 100%)...")
-        startForeground(1, notification)
+        startForeground(1, buildNotification("Vigilando batería: alerta al 20 % y al 100 %."))
+
         registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        receiverRegistered = true
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        return START_STICKY
     }
 
     override fun onInit(status: Int) {
@@ -83,46 +95,54 @@ class BatteryService : Service(), TextToSpeech.OnInitListener {
     }
 
     private fun triggerAlert(title: String, message: String, speech: String) {
-        // 1. Notificación llamativa
-        val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
-        manager.notify(2, buildNotification("$title - $message"))
+        getSharedPreferences("battery_alerts", MODE_PRIVATE)
+            .edit()
+            .putString("last_alert", title)
+            .putLong("last_alert_time", System.currentTimeMillis())
+            .apply()
 
-        // 2. Sonido de alarma del celular
+        val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+        manager.notify(2, buildNotification("$title. $message"))
+
         try {
             val alarmUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
                 ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+            ringtone?.stop()
             ringtone = RingtoneManager.getRingtone(applicationContext, alarmUri)
             ringtone?.play()
-        } catch (e: Exception) {
-            e.printStackTrace()
+        } catch (error: Exception) {
+            error.printStackTrace()
         }
 
-        // 3. Vibración fuerte
         val vibrator = getSystemService(VIBRATOR_SERVICE) as Vibrator
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            vibrator.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 500, 300, 500, 300, 700), -1))
+            vibrator.vibrate(
+                VibrationEffect.createWaveform(
+                    longArrayOf(0, 500, 300, 500, 300, 700),
+                    -1
+                )
+            )
         } else {
             @Suppress("DEPRECATION")
             vibrator.vibrate(1500)
         }
 
-        // 4. Voz en español
         tts?.speak(speech, TextToSpeech.QUEUE_FLUSH, null, "bateria_alerta")
     }
 
-    private fun buildNotification(text: String): Notification {
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+    private fun buildNotification(text: String): Notification =
+        NotificationCompat.Builder(this, channelId)
             .setContentTitle("Alerta de Batería")
             .setContentText(text)
             .setSmallIcon(android.R.drawable.ic_lock_idle_charging)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setOngoing(true)
             .build()
-    }
 
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
-                CHANNEL_ID,
+                channelId,
                 "Alertas de Batería",
                 NotificationManager.IMPORTANCE_HIGH
             )
@@ -132,11 +152,22 @@ class BatteryService : Service(), TextToSpeech.OnInitListener {
     }
 
     override fun onDestroy() {
-        super.onDestroy()
-        unregisterReceiver(batteryReceiver)
+        if (receiverRegistered) {
+            try {
+                unregisterReceiver(batteryReceiver)
+            } catch (error: IllegalArgumentException) {
+                error.printStackTrace()
+            }
+            receiverRegistered = false
+        }
+
+        getSharedPreferences("battery_alerts", MODE_PRIVATE)
+            .edit().putBoolean("service_active", false).apply()
+
         ringtone?.stop()
         tts?.stop()
         tts?.shutdown()
+        super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
